@@ -1,18 +1,22 @@
-# Atlas Dungeon Random · Diablo 1 风格随机地牢使用指南
+# Atlas Dungeon Random — A Guide to Diablo I–Inspired Dungeon Generation
 
-**C# 12 / .NET 8 · MIT 许可证**　可用于任意游戏，包括商业、闭源和开源游戏。单文件源码开头附有完整的版权和许可声明，复制和分发时请保留。
+[Chinese edition](Atlas-Random-Dungeon.zh.md)
 
-输入一个种子和几项地图参数，得到房间轮廓、门洞、走廊、相对高度、侧厅、水池和室内阻挡物。可以用二维瓦片绘制，也可以交给三维引擎搭建。
+**C# 12 · .NET 8 · MIT License**
 
-本文自带[完整的布局源码](#source)，只依赖 .NET 标准库。想先看效果，请从[42 号示例](#quickstart)开始。使用其他语言时，可按[生成流程](#algorithm)移植。
+You can use Atlas in any game, including commercial, closed-source, and open-source games. The single-file implementation includes the copyright and license notices at the top. Keep them when copying or distributing the code.
 
-**核心做法**是先在两个房间的真实墙面上找门，试铺一条不越界、不碰撞的走廊，成功后才在房间图中连边。布置完墙体、门柱和家具，再在通行网格上核对角色能否走到。两次检查分别解决几何可建和角色可达。
+Give Atlas a seed and a few floor parameters to generate room footprints, doorways, corridors, relative elevations, side chambers, water basins, and interior obstacles. You can paint the result onto a 2D tilemap or use it to build a 3D scene.
+
+[Try seed 42](#quickstart) to see a dungeon in the console, [read the algorithm](#algorithm) to port it to another language, or [copy the complete C# source](#source). The example and generator use only the .NET standard library.
+
+**A corridor has to fit before it becomes a graph edge.** Atlas finds doorways on the actual walls of two rooms and tries to route a corridor between them. It adds the edge only when the corridor fits inside the map and clears existing geometry. Once your game adds walls, doorposts, and furniture, check the navigation grid again to make sure a character can walk the route.
 
 <a id="quickstart"></a>
 
-## 1　先生成一张 42 号镜像神殿
+## 1. Generate a mirrored temple with seed 42
 
-在新的 .NET 8 控制台项目里，把文末代码块保存为 `AtlasDungeon.cs`，把以下示例保存为 `Program.cs`。两份文件放在同一项目里，运行后可在控制台看字符地图。只需 .NET 标准库。
+Create a .NET 8 console project. Save the [source at the end of this guide](#source) as `AtlasDungeon.cs` and use the following example as `Program.cs`. Put both files in the same project and run it to print an ASCII map.
 
 ```csharp
 // SPDX-License-Identifier: MIT
@@ -55,178 +59,212 @@ foreach (var m in result.Modules.OrderBy(m => m.Room))
     Console.WriteLine($"room {m.Room:D2}  {m.Pattern}  portal={m.Portal?.Id ?? "-"}");
 ```
 
-图例　`.` 房间地面　`+` 走廊　`~` 水池　`#` 室内实体　`=` 内室通口　空白为未挖区域。
-
-**示例布局**　种子 42 在自动模式下选中镜像神殿（Mirror），生成 14 间房、15 条连接、2 个独立环路和 6 个特殊房间。房号从 0 开始。示例只画布局，出生点和出口可以按第 4 节选取。
-
-| 想做什么 | 改哪一处 |
+| Symbol | Meaning |
 |---|---|
-| 看同种子的主轴长廊 | 将 `FloorLayout.Auto` 改为 `FloorLayout.Axis`，先去掉 `WithPortal` 那一行 |
-| 只保留书架厅和回旋隔墙厅 | 用 `SpatialModules.Plan(request, FloorLayout.Warren, [InteriorPattern.StackRows, InteriorPattern.Spiral])`，跳过 `WithPortal` |
-| 只取普通房间和走廊 | 用 `FloorPlanner.Generate(request, FloorLayout.Mirror)` 直接取得 `FloorPlan`，绘制 `Carving`。此入口直接使用分区策略，跳过模块和生长尝试 |
+| `.` | Room floor |
+| `+` | Corridor |
+| `~` | Water basin |
+| `#` | Solid interior structure |
+| `=` | Opening into an inner chamber |
+| Space | Uncarved area |
 
-## 2　输入与输出
+**Expected layout.** With the example settings, seed 42 selects `Mirror` in automatic mode. The floor has 14 rooms, 15 connections, 2 independent loops, and 6 special rooms. Room IDs start at 0. The example draws the layout. Section 4 explains how to choose a spawn point and an exit.
 
-| 参数 | 示例 | 约束与用途 |
+| To try | Change |
+|---|---|
+| An axial hall with the same seed | Replace `FloorLayout.Auto` with `FloorLayout.Axis` and omit the `WithPortal` call. |
+| Only a library and a spiral chamber as special rooms | Call `SpatialModules.Plan(request, FloorLayout.Warren, [InteriorPattern.StackRows, InteriorPattern.Spiral])` and omit `WithPortal`. |
+| Ordinary rooms and corridors only | Call `FloorPlanner.Generate(request, FloorLayout.Mirror)` to get a `FloorPlan` directly. Draw its `Carving`. This entry point goes straight to partitioning and skips growth and module placement. |
+
+## 2. Inputs and outputs
+
+| Parameter | Example | Meaning and constraints |
 |---|---:|---|
-| `Seed` | 42 | 有符号 32 位整数，可为负数。复现时还要保留参数、版本与模块顺序 |
-| `Size` | 96 | 方形地图边长，允许 96–256 格 |
-| `Rooms` | 14 | 8–20。侧厅归属原房间，不另计一间 |
-| `Loops` | 2 | 额外独立环路数。0 表示房间图是一棵树 |
-| `CorridorWidth` | 3 | 3、4 或 5 格。加宽会减少合格的门位 |
-| `layout` | `Auto` | 按种子选择五种布局之一，也可以指定 |
-| `program` | `null` | 自动选模块。显式列表必须非空、合法、不重复，并有足够的合格房间 |
+| `Seed` | 42 | Signed 32-bit integer. Negative seeds are valid. To reproduce a floor, keep the generator version, parameters, and module order fixed as well. |
+| `Size` | 96 | Side length of the square map, in tiles. The supported range is 96–256. |
+| `Rooms` | 14 | 8–20 rooms. A side chamber belongs to its parent room and does not count as a separate room. |
+| `Loops` | 2 | Number of independent loops to add. With 0 loops the room graph is a tree. |
+| `CorridorWidth` | 3 | 3, 4, or 5 tiles. Wider corridors leave fewer valid doorway positions. |
+| `layout` | `Auto` | Let the seed select one of five layout families, or specify a family explicitly. |
+| `program` | `null` | Choose modules automatically. An explicit list must be nonempty, contain valid and distinct patterns, and fit the available eligible rooms. |
+
+For a floor with `N` rooms, `FloorPlanner.MaxLoops(N)` uses the following limits.
 
 ```text
-列数 C = ceil(sqrt(N))
-行数 R = ceil(N / C)
-环路上限 = N − R − C + 1
-目标连接数 E = N − 1 + Loops
-连通后独立环路数 = E − N + 1
+Columns C             = ceil(sqrt(N))
+Rows R                = ceil(N / C)
+Maximum loops         = N − R − C + 1
+Target edge count E   = N − 1 + Loops
+Independent loops in a connected graph = E − N + 1
 ```
 
-14 室时 C 和 R 都为 4，最多可要求 7 个环路。一条走廊拐两次仍只计一条边，房内绕池也不增加环路数。
+For 14 rooms, both C and R are 4, so you can request up to 7 loops. A corridor with two bends still counts as one edge. Walking around a pool inside a room adds no loop to the room graph.
 
-**坐标**　矩形 `(x,y,w,h)` 覆盖 `[x,x+w) × [y,y+h)`。格心为 `(x+0.5,y+0.5)`。门槛位于格边，法线 `(Dx,Dy)` 指向房外。第 k 个门内格由 `Threshold.Inside(k)` 取得，k 从 0 到门宽减 1。
+**Coordinates.** A rectangle `(x, y, w, h)` covers the half-open intervals `[x, x+w) × [y, y+h)`. The center of a tile is `(x+0.5, y+0.5)`. A threshold lies on a tile edge. Its normal `(Dx, Dy)` points out of the room. Call `Threshold.Inside(k)` to get the tile just inside the doorway at position `k`, starting at 0 and ending at the door width minus 1.
 
-| 要取的数据 | 读取位置 | 容易出错的地方 |
+| Data | Where to find it | What to watch for |
 |---|---|---|
-| 房间关系与层高 | `Plan.Rooms[i]`、`Plan.Links[j].From/To` | 层高还需换算为世界高度 |
-| 实际房间地面 | `Plan.Carving.Rooms[i].Parts` 的并集 | 填满 `Bounds` 会抹掉缺角、内院和房内阻挡 |
-| 实际走廊 | `Plan.Carving.Passages[j].Legs` 的并集 | 填满走廊外包框会切穿转角，产生额外捷径 |
-| 门洞 | 同一 `PassageCut` 的 `Start` 和 `End` | 转弯处没有第三个门 |
-| 特殊房 | 在 `Modules` 中按 `Room` 查找，读取 `Core / Wings / Solids / Portal` | 模块按分配顺序排列，列表下标不等于房号 |
-| 实际分布策略 | `Distribution` 和 `Plan.Carving.Compact` | 请求的风格与最终分布策略要分开记录 |
+| Elevation and room connections | `Plan.Rooms[i].Elevation`, `Plan.Links[j].From`, and `Plan.Links[j].To` | Convert elevation levels to world units. |
+| Actual room floor | Union of the rectangles in `Plan.Carving.Rooms[i].Parts` | Filling `Bounds` would erase cutouts, courtyards, and interior obstacles. |
+| Actual corridor floor | Union of the rectangles in `Plan.Carving.Passages[j].Legs` | Filling the bounding box would cut through corners and open unintended shortcuts. |
+| Doorways | `Start` and `End` on the same `PassageCut` | A bend does not create another doorway. |
+| Special rooms | Look up the module by its `Room` ID, then read `Core`, `Wings`, `Solids`, and `Portal`. | Modules appear in assignment order. A list index need not equal a room ID. |
+| Placement strategy actually used | `Distribution` and `Plan.Carving.Compact` | Record the requested layout family and the resulting placement strategy separately. |
 
 <a id="algorithm"></a>
 
-## 3　生成流程
+## 3. How generation works
 
 ```text
-种子与配置
-  └─ 选择布局 → 生长或分区 → 切出房间轮廓
-       └─ 枚举门位 → 试铺走廊 → 连通各分量 → 加环
-            └─ 编号与坐标变换 → 安排特殊房 → 尝试附加侧厅 → 可选内室通口
-                 └─ 游戏工程负责铺地与碰撞、锚点、布景、出入口和实走验证
+Seed and parameters
+  └─ Choose a layout → grow or partition the floor → carve room shapes
+       └─ Find doorways → try corridors → connect components → add loops
+            └─ Assign IDs and transform coordinates → place modules and side chambers
+                 └─ Optionally add an inner chamber with a portal
 ```
 
-### 3.1　固定随机序列
+Your game then builds floors and collision geometry, selects anchors, places props, chooses the entrance and exit, and checks movement.
 
-使用 SplitMix64。初始状态高 32 位放随机流编号，低 32 位放种子的无符号位型。每次取混合值的高 32 位。`Below(n)` 通过 `(Next() × uint64(n)) >> 32` 得到 0 到 n−1 的整数。洗牌从尾向前。跨语言移植时要保留无符号溢出、逻辑右移、整数除法、候选遍历顺序和同分时取第一个的规则。
+### 3.1. Reproduce the random sequence
 
-| 用途 | 流编号 |
+Atlas uses SplitMix64. The upper 32 bits of the initial state hold the stream ID. The lower 32 bits hold the seed's unsigned bit pattern. Each call to `Next()` returns the upper 32 bits of the mixed value. `Below(n)` computes `(Next() × uint64(n)) >> 32` to select an integer from 0 through n−1. Shuffling proceeds from the end of the list toward the beginning.
+
+When porting the generator, preserve unsigned wraparound, logical right shifts, integer division, and candidate iteration order. When scores tie, keep the first candidate.
+
+| Purpose | Stream ID |
 |---|---|
-| 自动选布局 | `0x464F524D` |
-| 决定是否先尝试生长 | `0x44495354` |
-| 生长第 i 次尝试，i 从 0 开始 | `0x47524F00 + i` |
-| 分区第 i 次尝试，i 从 0 开始 | `0x56320000 + i` |
-| 模块名单、选房和朝向 | `0x5633504C` |
-| 单个房间的侧厅方向 | `0x57494E00 + roomId` |
+| Select a layout automatically | `0x464F524D` |
+| Decide whether to try growth first | `0x44495354` |
+| Growth attempt i, starting at 0 | `0x47524F00 + i` |
+| Partition attempt i, starting at 0 | `0x56320000 + i` |
+| Choose modules, assign rooms, and select orientations | `0x5633504C` |
+| Choose side chamber directions for one room | `0x57494E00 + roomId` |
 
-某次走廊安排失败后，下一轮从自己的流开始。改变某个侧厅的试探次数也不消耗其他房间的侧厅随机数。同一条流内的调用次序仍会影响结果，尤其是给每个候选打分和插入镜像边的顺序。
+If a corridor layout fails, the next attempt starts with its own stream. Trying more side chamber positions in one room leaves the other rooms' streams untouched. Within a stream, call order still matters. Pay particular attention to the order in which you score candidates and insert mirrored edges.
 
-### 3.2　选择空间布局
+### 3.2. Choose a layout family
 
-| 布局 | 主要做法 | 对空间的影响 |
+| Family | How it starts | Effect on the floor |
 |---|---|---|
-| `Axis` 主轴长廊 | 先放一条主带，向两侧扩展 | 主带内连边优先，主路更清楚 |
-| `Warren` 密集墓室 | 从一个地块扩张或递归分区 | 偏好有多个已选邻居的位置 |
-| `Cloister` 中庭回廊 | 保留中央空区，沿四周排布 | 走廊不能触碰保留区，偏好连接相邻侧翼 |
-| `Ruins` 破碎遗迹 | 从两侧生长，或多分地块再从边角移除 | 偏向枝端和缺角房，形成不规则外缘 |
-| `Mirror` 镜像神殿 | 分割半图再反射，奇数房间在轴线上补一间 | 普通连边成对校验，跨轴对房只走直廊。后续模块和侧厅可以不对称 |
+| `Axis` — axial hall | Lay out a central band and expand on both sides. | Connections within the band take priority, emphasizing the main route. |
+| `Warren` — dense chambers | Grow from one lot or subdivide the floor recursively. | Growth favors lots with several occupied neighbors. |
+| `Cloister` — courtyard | Reserve an open central area and arrange rooms around it. | Corridors must clear the courtyard. Connections between adjacent wings take priority. |
+| `Ruins` — broken ruins | Grow from two sides, or divide the floor into extra lots and remove some near the corners. | Branch tips and rooms with missing corners create a ragged perimeter. |
+| `Mirror` — mirrored temple | Subdivide half the map and reflect it. For an odd room count, add a room on the symmetry axis. | Validate mirrored connections in pairs. Only straight corridors may link a room to its reflection. Modules and side chambers can break the symmetry later. |
 
-**生长分布 Growth**　除镜像外，`Below(4) != 0` 时先尝试生长，最多 10 次，从第 7 次起进入紧凑模式。先铺每边至少 18 格的地块，剩余长度逐格随机分配给各行、列。扩张只选与已选地块四邻接触的候选。令 t 为接触数，以下基础分加 `Below(97)` 后取最高者。
+**Growth.** For every family except `Mirror`, the planner tries growth first when `Below(4) != 0`. It makes up to 10 attempts and switches to dense placement on the seventh. Each lot starts at least 18 tiles wide and 18 tiles high. The planner distributes leftover tiles at random among the rows and columns.
 
-| 布局 | 基础分 |
+Only lots sharing an edge with a selected lot can join the layout. Let `t` be the number of selected neighbors sharing an edge with the candidate. Add `Below(97)` to its base score and take the highest-scoring candidate.
+
+| Family | Base score |
 |---|---:|
-| 密集墓室 | `42t` |
-| 破碎遗迹 | `−56t` |
-| 主轴长廊 | `7t + 24 × abs(候选行 − 主带行)` |
-| 中庭回廊 | `23t` |
+| `Warren` | `42 × t` |
+| `Ruins` | `−56 × t` |
+| `Axis` | `7 × t + 24 × abs(candidateRow − mainBandRow)` |
+| `Cloister` | `23 × t` |
 
-**分区 Partition**　跳过生长或生长未成功时，最多尝试 36 次，从第 9 次起进入紧凑模式。普通最小地块边长 18，19 室镜像用 16。递归切分前用 `floor(宽 / 最小边长) × floor(高 / 最小边长)` 估算容量，按房数比例切，加入 −6 到 +6 格扰动，再限制到两侧都放得下的位置。
+**Partition.** If the planner skips growth or exhausts its attempts, it tries up to 36 partitions. Dense placement starts on the ninth attempt. The minimum lot dimension is 18 tiles, or 16 for a 19-room mirrored floor. Before splitting a region recursively, the planner estimates its capacity as `floor(width / minLot) × floor(height / minLot)`. It chooses a cut proportional to the room counts, adds an offset from −6 through +6 tiles, then clamps the cut so both sides can hold their assigned rooms.
 
-**保底 Compact**　分区仍未形成指定连接数时，使用抖动网格、对齐直廊和洗牌后的相邻边建树，再补足环路。此结果显式标记，不保证保留请求布局的全部外形特征。非法参数、不合格的模块或通口仍会报错。
+**Compact fallback.** If partitioning still cannot produce the requested number of connections, the planner uses a grid with small random offsets and aligned straight corridors. It shuffles the edges between neighboring rooms, builds a spanning tree, and adds the requested loops. The result carries the `Compact` flag. It may lose some visual characteristics of the requested family. Invalid parameters, unsuitable modules, and invalid portal placements still raise errors.
 
-### 3.3　切出房间与门洞
+### 3.3. Carve rooms and find doorways
 
-九种基础轮廓包括矩形厅、L 形、横厅、十字、内院、后殿、削角八边形、侧廊和破损厅。按局部整数格判断开闭，允许翻转。每行连续地面合并成一条，再把相邻两行起点和宽度相同的条带纵向合并。由此得到互不重叠的 `Parts`。
+There are nine basic room shapes. `Hall` is rectangular, `Elbow` is L-shaped, `Transept` forms a transverse hall, and `Cross` forms a cross. The remaining shapes are `Court`, `Apse`, `Octagon`, `Gallery`, and `Broken`.
 
-在房间包围盒的四壁沿真实地面扫描。门宽为 W 时，门内必须有连续 W 个地面格。优先使用左右两端各多留一格的位置。紧凑模式或没有内缩门位时才使用全部合法位置。
+The planner evaluates each tile in local integer coordinates and can reflect the shape along either axis. It merges consecutive floor tiles in each row into a strip. It then combines strips in adjacent rows whenever they have the same starting column and width. The resulting `Parts` are non-overlapping rectangles.
 
-### 3.4　先试走廊，再连图
+To find doorways, the planner scans the actual floor tiles along all four sides of the room's bounding box. A doorway of width `W` requires `W` consecutive floor tiles just inside the wall. The planner prefers positions with one extra floor tile at each end. In dense mode, or when no such inset position exists, it considers every valid position.
 
-房间对按权重从小到大处理。令 dx、dy 为两个房间中心沿各轴的坐标差绝对值。
+### 3.4. Route corridors before connecting the graph
+
+The planner considers room pairs in ascending order of weight. Let `dx` and `dy` be the absolute differences between the two room centers along each axis.
 
 ```text
-基础权重 = 3 × (dx + dy) − min(dx,dy) + Below(破碎遗迹 ? 39 : 24)
-紧凑模式另加 4 × min(dx,dy)
-同在主轴带的房间减 65
-中庭不同且非对面的带减 32
-镜像中跨轴对房加 80
+Base weight = 3 × (dx + dy) − min(dx, dy) + Below(layout == Ruins ? 39 : 24)
+
+Dense placement                                      add 4 × min(dx, dy)
+Axis, both rooms in the main band                    subtract 65
+Cloister, different bands that are not opposite       subtract 32
+Mirror, a room and its reflection across the axis     add 80
 ```
 
-| 走廊 | 几何条件 |
+| Corridor | Geometric requirements |
 |---|---|
-| 直廊 | 相向墙净距至少 4 格，两端存在对齐门位 |
-| 两折廊 | 净距至少 W+4，门位错开至少 2 格，两扇门前各留 2 格直段 |
-| L 形 | 从互相垂直的墙开门，两端各有足够直达转角的空间 |
+| Straight | Facing walls at least 4 tiles apart, with aligned door positions. |
+| Two bends | A gap of at least `W + 4` tiles, door positions offset by at least 2 tiles, and at least 2 straight tiles in front of each door. |
+| L-shaped | Doors on perpendicular walls, with enough space on each side to reach the bend. |
 
-每个拐角重叠一个 W×W 方块。走廊须留在图内，避开中庭、无关房间包围盒及已提交的通道。相切也视为冲突，只有首尾段可以接触各自对应的房间。
+At each bend, the two legs overlap in a `W × W` square. A corridor must stay inside the map and clear the courtyard, unrelated room bounds, and previously accepted corridors. Even touching counts as a conflict. Only the first and last legs may touch their respective endpoint rooms.
 
 ```text
-length = Σ max(段宽,段高) − W × (段数 − 1)
-cost   = 4 × length + Below(20) + (本次偏好弯道且候选为直廊 ? 37 : 0)
+length = sum(max(leg.width, leg.height) for each leg) − W × (legCount − 1)
+cost   = 4 × length + Below(20) + (preferBend && legCount == 1 ? 37 : 0)
 ```
 
-一般模式下，如果允许弯道，每次路由尝试有 3/5 的概率偏好它。选择代价最低的合法候选。第一轮只尝试连接不同连通分量的房间，检查全图连通后，第二轮添加未重复的连接，直到满足目标。镜像成对的边要同时放得下，两条镜像通道也不能互相接触。任何一侧失败就不提交这对边。
+Outside dense mode, a routing attempt that allows bends has a 3-in-5 chance of preferring them. The planner keeps the valid candidate with the lowest cost.
 
-### 3.5　安排特殊房、侧厅和通口
+1. **Connect the floor.** Consider only pairs in different connected components. Check that all rooms belong to one component before proceeding.
+2. **Add loops.** Accept additional connections between pairs that have no direct edge, stopping at the target edge count.
 
-默认 8–10 室预留 4 间特殊房，11–13 室预留 5 间，14–20 室预留 6 间。先抽一种水系，再从七种干地模块中不重复抽取其余项。显式 `program` 会替换这份默认名单。
+For mirrored pairs, both corridors must fit and must clear each other. If either side fails, the planner discards the pair.
 
-每次从短边至少 9 格且未被分配的房间中选址。记短边为 S，长边为 L，连边数为 D。下表基础分都要再加 `L + S + Below(26)`，取最高分，选中后移出候选集。
+### 3.5. Assign special rooms, side chambers, and portals
 
-| 模块 | 结构 | 选房基础分 |
+By default, the planner reserves 4 special rooms on floors with 8–10 rooms, 5 on floors with 11–13 rooms, and 6 on floors with 14–20 rooms. It draws one water pattern and fills the remaining slots from the seven dry patterns without repetition. An explicit `program` replaces this selection.
+
+For each pattern, the planner considers unassigned rooms whose shorter side is at least 9 tiles long. Let `S` be the shorter side, `L` the longer side, and `D` the room's degree in the graph. Add `L + S + Below(26)` to each base score, take the highest-scoring room, and remove it from the candidate list.
+
+| Pattern | Interior structure | Base score |
 |---|---|---|
-| `TwinBasins` | 双池，窄房缩成单池 | `10S + (S≥13 ? 100 : 0)` |
-| `FourWells` | 四池，中间留十字通道 | 同上 |
-| `Canals` | 2–4 道交错水渠 | 同上 |
-| `StackRows` | 平行书架，长厅中间留缝 | `6S` |
-| `Cells` | 分隔的铁栅小室 | `4L + (D≤2 ? 40 : 0)` |
-| `RaisedCourt` | 中央纪念台 | `D=1 ? 90 : 0` |
-| `Processional` | 端部高台与两排柱 | `7L + 9D` |
-| `Baffles` | 交错隔墙 | `D≥2 ? 80 : 0` |
-| `Rotunda` | 环柱，小厅省略斜角柱 | `7S + (D≥3 ? 50 : 0)` |
-| `Spiral` | 回旋隔墙 | `D≥2 ? 80 : 0` |
+| `TwinBasins` | Two pools, reduced to one in a narrow room | `10 × S + (S >= 13 ? 100 : 0)` |
+| `FourWells` | Four pools with a cross-shaped path between them | `10 × S + (S >= 13 ? 100 : 0)` |
+| `Canals` | Two to four staggered channels | `10 × S + (S >= 13 ? 100 : 0)` |
+| `StackRows` | Parallel shelves with a central gap in long halls | `6 × S` |
+| `Cells` | Small compartments divided by grilles | `4 × L + (D <= 2 ? 40 : 0)` |
+| `RaisedCourt` | A central monument | `D == 1 ? 90 : 0` |
+| `Processional` | A dais at one end and two rows of columns | `7 × L + 9 × D` |
+| `Baffles` | Alternating partitions | `D >= 2 ? 80 : 0` |
+| `Rotunda` | A ring of columns, omitting diagonal columns in small rooms | `7 × S + (D >= 3 ? 50 : 0)` |
+| `Spiral` | Partitions forming a winding path | `D >= 2 ? 80 : 0` |
 
-特殊房以完整矩形核心重新切地，扣掉水池、柱、台、隔墙等实体，再并入侧厅。四边保留两格，逐门检查门内第一排和第二排仍为地面。侧厅从深 5 格开始尝试，仪式长厅从 6 格开始，逐级缩至 2 格。与相邻房间或走廊无法错开就放弃该侧。
+The planner rebuilds each special room from a rectangular core. It subtracts solid footprints such as pools, pillars, platforms, and partitions, then adds the side chambers. It reserves a two-tile margin along every wall and checks that the first two rows of floor inside each doorway remain clear across its full width.
 
-**内室通口**　`WithPortal` 支持水渠 `Canal`、隔墙 `Partition`、侧厅 `SideHall`。默认选核心短边最长的特殊房，也可指定房号、偏移和 0–3 次四分之一转。7×7 结构外还要留两格，通口宽 3 格。它会替换该房原有的实体清单，保留侧厅、房号和核心中心锚点。默认“一种水系”只描述替换之前的抽取。渲染最终形状时请读 `Solids` 和 `Portal`，不能只看原来的 `Pattern`。
+Side chambers start at a depth of 5 tiles, or 6 for `Processional`. If a chamber would touch a neighboring room or a corridor, the planner reduces its depth one tile at a time, down to 2. If no depth works, it skips that side.
 
-## 4　把布局接到游戏里
+**Optional inner chamber.** `WithPortal` supports three variants, `Canal`, `Partition`, and `SideHall`. By default it picks the special room with the largest short-side dimension measured across its core. You can specify a room ID, offsets, and a rotation of 0–3 quarter turns. The 7×7 footprint requires an additional two-tile margin. The opening is 3 tiles wide.
 
-生成器返回几何数据。以下是一套可选的接入方法，请根据游戏坐标和角色半径调整。物理碰撞、角色移动和美术表现由游戏负责。
+This operation replaces the room's list of solids while keeping its side chambers, room ID, and anchor at the center of the core. The default rule of one water pattern applies **before** this replacement. Read `Solids` and `Portal` when drawing the final room. The original `Pattern` alone no longer describes its geometry.
 
-1. **铺地与高度。** 普通房铺 `Parts`，特殊房先铺 `Core + Wings`，走廊铺 `Legs`。例如每大格用 128 世界单位，通行细分为 4×4，每子格 32 单位。房间的 `Elevation` 为 −1、0、1，乘 0.375 层再换成世界单位，得到 −48、0、48。走廊基准高度为 0，门外第一排角点取房间高度的一半，形成两格过渡。
-2. **生成阻挡。** 从全阻挡网格开始，只清空挖通区域。合入地形、水面、墙边和门柱的实际阻挡，再关闭 `Solids` 覆盖的区域。若只做二维布局，直接绘制 `Parts + Legs` 即可得到已扣掉实体的候选地面。
-3. **选房间锚点。** 对房间地面做切比雪夫距离变换。令 d 为到最近非地面格的距离，`u = 2(x−左边界)+1−房宽`，`v = 2(y−上边界)+1−房高`，取 `1000d−u²−v²` 最大的地面格。同分取遍历时的第一个。带内室通口的房间用 `Portal.AnchorX/Y`。直接拿包围盒中心可能把玩家放进内院或水池。
-4. **预留动线。** 从每个锚点在本房内依次向 x 正、x 负、y 正、y 负做四邻域 BFS，只纳入真实可站立的格心。对每个门，把全部门内格以及从 `Inside(W/2)` 回溯到锚点的路径标为禁放区。另保留内室门中心周围 3×3。陈设须整块落在本房内且避开保留区。
-5. **确定出入口。** 规划器先把偏外侧的候选房编号为 0。布景后，从 0 号锚点在通行子格上做四邻域 BFS，最远锚点的距离记为基准。自动选点时，遍历度数至少为 3 的房间，以各自最远锚点为出口。保留长度达到基准 85% 的组合，取其中最长者。没有合格候选就沿用 0 号房与原最远点。若配方指定一对不同的合法房号，就用指定值。
-6. **检查可玩性。** 确认所有锚点和保留路线的采样点既可站立又可到达，封掉无法从入口侧到达的小口袋。以上述比例为例，角色半径可以取 14。更换角色尺寸、门柱碰撞或家具后要重验。检测必须经过的内室门时，轨迹需在门宽内依次越过两侧边界，擦过门口不能算穿门。
+## 4. Integrate a floor into your game
 
-## 5　接入时如何排查问题
+Atlas returns geometry. Your game handles collision, movement, and rendering. The following approach is optional. Adjust the scale and character radius to suit your world.
 
-- **同一种子得到不同布局**　核对地图尺寸、房间数、环路数、门宽、布局类型、模块顺序以及是否调用了内室通口方法。跨语言移植还要核对随机数序列和整数运算。
-- **房间穿墙或走廊填成大方块**　只绘制房间的 Parts 和走廊的 Legs。Bounds 适合做范围查询。
-- **图上连通但角色走不到**　加入门柱、家具和水池碰撞后，按角色实际半径从入口走到每个锚点。特别检查转角与窄门。
-- **内室通口放置失败**　选择留得下 7×7 结构及四周两格缓冲的特殊房间，检查偏移与中心锚点。通口是可选步骤。
+1. **Build floors and set elevations.** Use `Parts` for ordinary rooms, `Core` plus `Wings` for special rooms, and `Legs` for corridors. For example, one tile can span 128 world units and contain a 4×4 grid of navigation cells, each 32 units wide. Multiplying the room's `Elevation` of −1, 0, or 1 by `0.375 × 128` gives a height of −48, 0, or 48 world units. Keep corridors at height 0. Set the first row of vertices outside each door to half the room height for a two-tile transition.
+
+2. **Mark blocked cells.** Start with every cell blocked. Open only the carved areas, apply collision from terrain, water, walls, and doorposts, then block the footprints in `Solids`. For a simple 2D map, painting `Parts` and `Legs` directly gives you the candidate floor with the interior solids already cut out.
+
+3. **Choose a room anchor.** Compute a Chebyshev distance transform over the room floor. Let `d` be the distance to the nearest non-floor tile, `u = 2 × (x − left) + 1 − roomWidth`, and `v = 2 × (y − top) + 1 − roomHeight`. Pick the floor tile with the largest `1000 × d − u² − v²`, keeping the first tile on ties. For a room with an interior portal, use `Portal.AnchorX` and `Portal.AnchorY`. The center of the bounding box may fall inside a courtyard or pool.
+
+4. **Reserve walking routes before placing props.** Run a four-neighbor breadth-first search from each anchor inside its room. Visit neighbors in the order +X, −X, +Y, −Y, accepting only tile centers where the character can stand. Keep all tiles immediately inside each doorway clear. Also reserve the path from `Inside(W / 2)` back to the anchor using integer division, and a 3×3 area around the center of the interior opening. Every prop's full footprint must fit within the room and clear the reserved routes.
+
+5. **Choose an entrance and exit.** The planner initially gives ID 0 to a room chosen with a bias toward the perimeter. After placing props, run a four-neighbor breadth-first search on the navigation grid from room 0's anchor. Use the distance to the farthest anchor as the baseline. For each room of degree 3 or higher, find its farthest anchor. Keep pairs whose distance is at least 85% of the baseline and select the longest pair. If none qualify, use room 0 and its original farthest anchor. If your configuration specifies two distinct valid room IDs, use those instead.
+
+6. **Check movement in the game.** Verify that the character can stand on and reach every anchor and every sample point along the reserved routes. Block isolated pockets that cannot be reached from the entrance. At the example scale, try a character radius of 14 world units. Repeat these checks whenever you change the radius, doorpost colliders, or furniture. To count a required portal crossing, make sure the character's path passes through both faces of the opening in sequence while staying within its width. Grazing the opening does not count.
+
+## 5. Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| The same seed gives different layouts. | Compare map size, room count, loop count, doorway width, layout family, module order, and whether the portal step ran. For a port, also compare random sequences and integer arithmetic. |
+| Rooms cut through walls or corridors appear as solid rectangles. | Paint only room `Parts` and corridor `Legs`. Use `Bounds` for range queries. |
+| The room graph is connected, but the character cannot reach a room. | After adding doorposts, furniture, and pool colliders, walk from the entrance to every anchor using the actual character radius. Inspect corners and narrow doorways first. |
+| Interior portal placement fails. | Choose a special room with space for a 7×7 footprint and a two-tile margin on all sides. Check the offsets and the fixed center anchor. The portal step is optional. |
 
 <a id="source"></a>
 
-## 附录　AtlasDungeon.cs
+## Appendix — AtlasDungeon.cs
 
-把以下代码块完整保存为 AtlasDungeon.cs 即可接入。已从仓库复制同名文件的工程无需重复添加。
+Save the entire code block below as `AtlasDungeon.cs`. If you already copied that file from the repository, you can skip this step.
 
 ```csharp
 /*

@@ -7,7 +7,7 @@
 [![.NET 8](https://img.shields.io/badge/.NET-8-512BD4)](https://dotnet.microsoft.com/download/dotnet/8.0)
 [![Dependencies: standard library](https://img.shields.io/badge/dependencies-standard%20library-blue)](AtlasDungeon.cs)
 
-[English](#english) · [简体中文](#中文) · [Single-file C# source](AtlasDungeon.cs) · [Algorithm & complete guide (中文)](Atlas-Random-Dungeon.md)
+[English](#english) · [简体中文](#中文) · [Single-file C# source](AtlasDungeon.cs) · [English guide](Atlas-Random-Dungeon.md) · [中文指南](Atlas-Random-Dungeon.zh.md)
 
 ## English
 
@@ -127,7 +127,8 @@ Implement `PaintFloor` in your game to fill the rectangle's cells. Use `Solids` 
 
 - [AtlasDungeon.cs](AtlasDungeon.cs) — complete single-file dungeon generation implementation.
 - [example/Program.cs](example/Program.cs) — console generation and ASCII map example.
-- [Atlas-Random-Dungeon.md](Atlas-Random-Dungeon.md) — complete Chinese algorithm and integration guide, with parameter tables, door and corridor rules, ten special room patterns, entrance/exit suggestions, and cross-language random number rules. It also embeds the source and example.
+- [Atlas-Random-Dungeon.md](Atlas-Random-Dungeon.md) — complete English algorithm and integration guide, with parameter tables, door and corridor rules, ten special room patterns, entrance/exit suggestions, and cross-language random number rules. It also embeds the source and example.
+- [Atlas-Random-Dungeon.zh.md](Atlas-Random-Dungeon.zh.md) — the complete guide in Simplified Chinese.
 
 The project generates **layout data**, not a complete playable game or editor plugin. Validate any integration and navigation requirements on your chosen runtime. It is an independent project, not affiliated with the Diablo franchise.
 
@@ -213,7 +214,7 @@ foreach (var passage in carving.Passages)
 
 用 `Auto` 可让种子选择布局。地图边长可设为 96–256 格，房间数为 8–20，通道宽度为 3–5 格。环路数从 0 开始，上限由 `FloorPlanner.MaxLoops(request.Rooms)` 给出。
 
-[完整使用指南与单文件源码](Atlas-Random-Dungeon.md)包含参数表、门洞和走廊的生成方法、十种特殊房间、入口与出口选取建议，以及跨语言移植时的随机数规则。只下载这份 Markdown 也能拿到生成器和示例。
+[完整中文使用指南与单文件源码](Atlas-Random-Dungeon.zh.md)包含参数表、门洞和走廊的生成方法、十种特殊房间、入口与出口选取建议，以及跨语言移植时的随机数规则。只下载这份 Markdown 也能拿到生成器和示例。
 
 ## 许可证
 
